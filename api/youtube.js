@@ -6,144 +6,123 @@ function extractVideoId(url) {
   return match ? match[1] : null;
 }
 
-// 1. Direct YouTube InnerTube API (Android / iOS client simulation - fastest & no third-party server needed)
-async function tryInnerTube(videoId, options) {
-  const clients = [
+// 1. VKRDownloader / Multi-Engine Extraction API (Bypasses Datacenter IP Blocks)
+async function tryVkrApi(youtubeUrl, options) {
+  const res = await axios.get(
+    `https://vkrdownloader.xyz/server?api_key=vkrdownloader&vkr=${encodeURIComponent(youtubeUrl)}`,
     {
-      name: 'ANDROID',
-      version: '19.09.37',
-      userAgent: 'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
-      clientNameHeader: '3'
-    },
-    {
-      name: 'IOS',
-      version: '19.09.3',
-      userAgent: 'com.google.ios.youtube/19.09.3 (iPhone14,3; U; CPU iOS 15_6 like Mac OS X)',
-      clientNameHeader: '5'
-    }
-  ];
-
-  for (const client of clients) {
-    try {
-      const res = await axios.post(
-        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-        {
-          videoId,
-          context: {
-            client: {
-              clientName: client.name,
-              clientVersion: client.version,
-              hl: 'en',
-              gl: 'US',
-              utcOffsetMinutes: 0
-            }
-          }
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': client.userAgent,
-            'X-YouTube-Client-Name': client.clientNameHeader,
-            'X-YouTube-Client-Version': client.version
-          },
-          timeout: 5000
-        }
-      );
-
-      const streamingData = res.data?.streamingData;
-      if (!streamingData) continue;
-
-      if (options.mode === 'audio') {
-        const audioFormats = (streamingData.adaptiveFormats || []).filter(
-          (f) => f.mimeType && f.mimeType.includes('audio/') && f.url
-        );
-        if (audioFormats.length > 0) {
-          audioFormats.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-          return audioFormats[0].url;
-        }
-      } else {
-        // Combined video + audio formats (MP4)
-        const formats = (streamingData.formats || []).filter(
-          (f) => f.mimeType && f.mimeType.includes('video/mp4') && f.url
-        );
-        if (formats.length > 0) {
-          const target =
-            options.quality === '360'
-              ? formats.find((f) => f.qualityLabel && f.qualityLabel.includes('360')) || formats[0]
-              : formats.find((f) => f.qualityLabel && f.qualityLabel.includes('720')) || formats[formats.length - 1];
-          if (target?.url) return target.url;
-        }
+      timeout: 7500,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'application/json'
       }
-    } catch (err) {
-      continue;
     }
+  );
+
+  const downloads = res.data?.data?.downloads;
+  if (!Array.isArray(downloads) || downloads.length === 0) {
+    throw new Error('No VKR streams');
   }
-  throw new Error('InnerTube failed');
+
+  if (options.mode === 'audio') {
+    const audio = downloads.find(
+      (d) =>
+        (d.format_id && String(d.format_id).includes('mp3')) ||
+        (d.ext && (d.ext === 'mp3' || d.ext === 'm4a')) ||
+        (d.quality && String(d.quality).toLowerCase().includes('audio'))
+    );
+    if (audio?.url) return audio.url;
+  } else {
+    const targetQ = options.quality === '360' ? '360' : '720';
+    const match =
+      downloads.find((d) => d.ext === 'mp4' && String(d.quality).includes(targetQ)) ||
+      downloads.find((d) => d.ext === 'mp4' && d.url);
+    if (match?.url) return match.url;
+  }
+
+  throw new Error('Matching VKR format not found');
 }
 
-// 2. Parallel Invidious & Piped Race (Fallback)
-async function tryFallbackApis(videoId, options) {
-  const endpoints = [
-    { type: 'invidious', url: `https://inv.nadeko.net/api/v1/videos/${videoId}` },
-    { type: 'invidious', url: `https://invidious.nerdvpn.de/api/v1/videos/${videoId}` },
-    { type: 'piped', url: `https://pipedapi.kavin.rocks/streams/${videoId}` },
-    { type: 'piped', url: `https://api.piped.private.coffee/streams/${videoId}` }
-  ];
+// 2. Loader.to / OceanSaver Direct Extraction API
+async function tryLoaderApi(youtubeUrl, options) {
+  const format = options.mode === 'audio' ? 'mp3' : options.quality === '360' ? '360' : '720';
 
-  const requests = endpoints.map(async (ep) => {
-    const res = await axios.get(ep.url, {
+  const initRes = await axios.get(
+    `https://p.oceansaver.in/ajax/download.php?copyright=0&format=${format}&url=${encodeURIComponent(youtubeUrl)}`,
+    {
       timeout: 5000,
-      headers: { 'User-Agent': 'Mozilla/5.0' }
-    });
-    const data = res.data;
-    if (!data) throw new Error('Empty data');
-
-    if (ep.type === 'invidious') {
-      if (options.mode === 'audio') {
-        const audios = (data.adaptiveFormats || []).filter((f) => f.type?.includes('audio/') && f.url);
-        if (!audios.length) throw new Error('No audio');
-        return audios[0].url;
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       }
-      const formats = (data.formatStreams || []).filter((f) => f.url);
-      if (!formats.length) throw new Error('No video');
-      const target =
-        options.quality === '360'
-          ? formats.find((f) => f.resolution === '360p') || formats[formats.length - 1]
-          : formats.find((f) => f.resolution === '720p') || formats[0];
-      if (!target?.url) throw new Error('No target');
-      return target.url;
-    } else {
-      if (options.mode === 'audio') {
-        const audios = (data.audioStreams || []).filter((f) => f.url);
-        if (!audios.length) throw new Error('No audio');
-        return audios[0].url;
-      }
-      const videos = (data.videoStreams || []).filter((v) => !v.videoOnly && v.url);
-      if (!videos.length) throw new Error('No video');
-      const target =
-        options.quality === '360'
-          ? videos.find((v) => v.quality === '360p') || videos[videos.length - 1]
-          : videos.find((v) => v.quality === '720p') || videos[0];
-      if (!target?.url) throw new Error('No target');
-      return target.url;
     }
-  });
+  );
 
-  return Promise.any(requests);
+  const taskId = initRes.data?.id;
+  if (!taskId) throw new Error('Loader init failed');
+
+  // Poll progress up to 3 times (total ~3.5 seconds)
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 900));
+    const progRes = await axios.get(
+      `https://p.oceansaver.in/ajax/progress.php?id=${taskId}`,
+      { timeout: 3000 }
+    );
+    if (progRes.data?.download_url) {
+      return progRes.data.download_url;
+    }
+  }
+
+  throw new Error('Loader timeout');
+}
+
+// 3. Y2Mate / Social-Down API Fallback
+async function trySocialDownApi(youtubeUrl, options) {
+  const res = await axios.post(
+    'https://api.social-down.com/api/youtube',
+    { url: youtubeUrl },
+    {
+      timeout: 6500,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0'
+      }
+    }
+  );
+
+  const medias = res.data?.medias || res.data?.data?.medias;
+  if (!Array.isArray(medias) || medias.length === 0) {
+    throw new Error('No SocialDown media');
+  }
+
+  if (options.mode === 'audio') {
+    const audio = medias.find((m) => m.type === 'audio' || m.extension === 'mp3' || m.extension === 'm4a');
+    if (audio?.url) return audio.url;
+  } else {
+    const targetQ = options.quality === '360' ? '360' : '720';
+    const video =
+      medias.find((m) => m.type === 'video' && String(m.quality).includes(targetQ)) ||
+      medias.find((m) => m.type === 'video' && m.url);
+    if (video?.url) return video.url;
+  }
+
+  throw new Error('No matching format');
 }
 
 async function fetchFromCobalt(youtubeUrl, options = {}) {
   const videoId = extractVideoId(youtubeUrl);
   if (!videoId) throw new Error('Invalid YouTube URL.');
 
+  const cleanUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
   try {
-    // Run InnerTube and Fallback APIs in parallel - whichever succeeds first wins!
+    // Run all 3 proxy-backed extractors in parallel - fastest valid URL wins!
     return await Promise.any([
-      tryInnerTube(videoId, options),
-      tryFallbackApis(videoId, options)
+      tryVkrApi(cleanUrl, options),
+      tryLoaderApi(cleanUrl, options),
+      trySocialDownApi(cleanUrl, options)
     ]);
   } catch (err) {
-    throw new Error('Could not extract stream link for this video. Please try another public video.');
+    throw new Error('Could not generate download link right now. Please try again in a few seconds.');
   }
 }
 
