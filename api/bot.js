@@ -6,11 +6,11 @@ require('dotenv').config();
 const token = process.env.BOT_TOKEN;
 const bot = new TelegramBot(token);
 
-const REPO_URL = 'https://github.com/JeenanthR/TubeFetch';
+const REPO_URL = 'https://github.com/JeenanthR/YTubeFetch';
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
-    return res.status(200).send('TubeFetch Bot is Active!');
+    return res.status(200).send('YTubeFetch Bot is Active!');
   }
 
   const update = req.body;
