@@ -1,0 +1,11 @@
+{
+  "name": "tubefetch-bot",
+  "version": "1.0.0",
+  "description": "Serverless Telegram Bot for YouTube Video & Audio Downloads",
+  "main": "api/bot.js",
+  "dependencies": {
+    "axios": "^1.7.7",
+    "dotenv": "^16.4.5",
+    "node-telegram-bot-api": "^0.66.0"
+  }
+}
