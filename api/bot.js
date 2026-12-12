@@ -16,7 +16,6 @@ module.exports = async function handler(req, res) {
   const update = req.body;
 
   try {
-    // 1. User message / YouTube Link anuppunaal
     if (update.message && update.message.text) {
       const chatId = update.message.chat.id;
       const text = update.message.text.trim();
@@ -42,7 +41,6 @@ module.exports = async function handler(req, res) {
       try {
         const info = await getVideoInfo(text);
 
-        // Thumbnail + Quality Buttons anupputhal
         await bot.sendPhoto(chatId, info.thumbnail, {
           caption: `🎬 *${info.title.replace(/[*_`\[\]]/g, '')}*\n\nSelect your preferred format below:`,
           parse_mode: 'Markdown',
@@ -63,7 +61,6 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // 2. User Quality Button click pannaal
     if (update.callback_query) {
       const query = update.callback_query;
       const chatId = query.message.chat.id;
@@ -80,7 +77,6 @@ module.exports = async function handler(req, res) {
           const directUrl = await fetchFromCobalt(ytUrl, { quality, mode });
           const label = mode === 'audio' ? '🎵 Download MP3 Audio' : `🎥 Download ${quality}p MP4`;
 
-          // Ad-free Direct Download Button anupputhal
           await bot.sendMessage(
             chatId,
             `✅ *Your ad-free download link is ready!*\n\nClick the button below to start downloading directly:`,
@@ -94,7 +90,6 @@ module.exports = async function handler(req, res) {
             }
           );
 
-          // GitHub Star Card
           await bot.sendMessage(
             chatId,
             `🌟 Give me a star on GitHub:\n${REPO_URL}`
