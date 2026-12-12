@@ -6,87 +6,71 @@ function extractVideoId(url) {
   return match ? match[1] : null;
 }
 
-// 1. Working Community Cobalt Instances (No API Key / No Turnstile)
-const COBALT_INSTANCES = [
-  'https://cobalt.canine.tools',
-  'https://c.blahaj.land',
-  'https://cobalt-backend.canine.tools',
-  'https://api.cobalt.best'
-];
+// 1. Direct YouTube InnerTube API (Android / iOS client simulation - fastest & no third-party server needed)
+async function tryInnerTube(videoId, options) {
+  const clients = [
+    {
+      name: 'ANDROID',
+      version: '19.09.37',
+      userAgent: 'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
+      clientNameHeader: '3'
+    },
+    {
+      name: 'IOS',
+      version: '19.09.3',
+      userAgent: 'com.google.ios.youtube/19.09.3 (iPhone14,3; U; CPU iOS 15_6 like Mac OS X)',
+      clientNameHeader: '5'
+    }
+  ];
 
-// 2. Public Invidious Instances (Direct googlevideo.com stream fallback)
-const INVIDIOUS_INSTANCES = [
-  'https://inv.nadeko.net',
-  'https://invidious.nerdvpn.de',
-  'https://yewtu.be'
-];
-
-// 3. Public Piped Instances (Direct audio/video stream fallback)
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://api.piped.private.coffee',
-  'https://pipedapi.adminforge.de'
-];
-
-async function tryCobalt(youtubeUrl, options) {
-  for (const instance of COBALT_INSTANCES) {
+  for (const client of clients) {
     try {
-      const response = await axios.post(
-        `${instance}/`,
+      const res = await axios.post(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
         {
-          url: youtubeUrl,
-          videoQuality: options.quality || '720',
-          audioFormat: 'mp3',
-          downloadMode: options.mode || 'auto',
-          filenameStyle: 'pretty'
+          videoId,
+          context: {
+            client: {
+              clientName: client.name,
+              clientVersion: client.version,
+              hl: 'en',
+              gl: 'US',
+              utcOffsetMinutes: 0
+            }
+          }
         },
         {
           headers: {
-            Accept: 'application/json',
             'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            'User-Agent': client.userAgent,
+            'X-YouTube-Client-Name': client.clientNameHeader,
+            'X-YouTube-Client-Version': client.version
           },
-          timeout: 4500
+          timeout: 5000
         }
       );
 
-      if (response.data?.url) {
-        return response.data.url;
-      }
-    } catch (err) {
-      continue;
-    }
-  }
-  return null;
-}
-
-async function tryInvidious(videoId, options) {
-  for (const instance of INVIDIOUS_INSTANCES) {
-    try {
-      const res = await axios.get(`${instance}/api/v1/videos/${videoId}`, {
-        timeout: 4500,
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      });
-
-      const data = res.data;
-      if (!data) continue;
+      const streamingData = res.data?.streamingData;
+      if (!streamingData) continue;
 
       if (options.mode === 'audio') {
-        const audioStreams = (data.adaptiveFormats || []).filter((f) =>
-          f.type && f.type.includes('audio/')
+        const audioFormats = (streamingData.adaptiveFormats || []).filter(
+          (f) => f.mimeType && f.mimeType.includes('audio/') && f.url
         );
-        if (audioStreams.length > 0) {
-          // Best audio stream
-          audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-          return audioStreams[0].url;
+        if (audioFormats.length > 0) {
+          audioFormats.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+          return audioFormats[0].url;
         }
       } else {
-        // formatStreams contains combined video + audio (360p / 720p MP4)
-        const formats = (data.formatStreams || []).filter((f) => f.url);
+        // Combined video + audio formats (MP4)
+        const formats = (streamingData.formats || []).filter(
+          (f) => f.mimeType && f.mimeType.includes('video/mp4') && f.url
+        );
         if (formats.length > 0) {
-          const target = options.quality === '360'
-            ? formats.find((f) => f.resolution === '360p') || formats[formats.length - 1]
-            : formats.find((f) => f.resolution === '720p') || formats[0];
+          const target =
+            options.quality === '360'
+              ? formats.find((f) => f.qualityLabel && f.qualityLabel.includes('360')) || formats[0]
+              : formats.find((f) => f.qualityLabel && f.qualityLabel.includes('720')) || formats[formats.length - 1];
           if (target?.url) return target.url;
         }
       }
@@ -94,61 +78,73 @@ async function tryInvidious(videoId, options) {
       continue;
     }
   }
-  return null;
+  throw new Error('InnerTube failed');
 }
 
-async function tryPiped(videoId, options) {
-  for (const instance of PIPED_INSTANCES) {
-    try {
-      const res = await axios.get(`${instance}/streams/${videoId}`, {
-        timeout: 4500,
-        headers: { 'User-Agent': 'Mozilla/5.0' }
-      });
+// 2. Parallel Invidious & Piped Race (Fallback)
+async function tryFallbackApis(videoId, options) {
+  const endpoints = [
+    { type: 'invidious', url: `https://inv.nadeko.net/api/v1/videos/${videoId}` },
+    { type: 'invidious', url: `https://invidious.nerdvpn.de/api/v1/videos/${videoId}` },
+    { type: 'piped', url: `https://pipedapi.kavin.rocks/streams/${videoId}` },
+    { type: 'piped', url: `https://api.piped.private.coffee/streams/${videoId}` }
+  ];
 
-      const data = res.data;
-      if (!data) continue;
+  const requests = endpoints.map(async (ep) => {
+    const res = await axios.get(ep.url, {
+      timeout: 5000,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    const data = res.data;
+    if (!data) throw new Error('Empty data');
 
+    if (ep.type === 'invidious') {
       if (options.mode === 'audio') {
-        const audios = data.audioStreams || [];
-        if (audios.length > 0) {
-          audios.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-          return audios[0].url;
-        }
-      } else {
-        // Non-videoOnly streams have both audio + video
-        const videos = (data.videoStreams || []).filter((v) => !v.videoOnly && v.url);
-        if (videos.length > 0) {
-          const target = options.quality === '360'
-            ? videos.find((v) => v.quality === '360p') || videos[videos.length - 1]
-            : videos.find((v) => v.quality === '720p') || videos[0];
-          if (target?.url) return target.url;
-        }
+        const audios = (data.adaptiveFormats || []).filter((f) => f.type?.includes('audio/') && f.url);
+        if (!audios.length) throw new Error('No audio');
+        return audios[0].url;
       }
-    } catch (err) {
-      continue;
+      const formats = (data.formatStreams || []).filter((f) => f.url);
+      if (!formats.length) throw new Error('No video');
+      const target =
+        options.quality === '360'
+          ? formats.find((f) => f.resolution === '360p') || formats[formats.length - 1]
+          : formats.find((f) => f.resolution === '720p') || formats[0];
+      if (!target?.url) throw new Error('No target');
+      return target.url;
+    } else {
+      if (options.mode === 'audio') {
+        const audios = (data.audioStreams || []).filter((f) => f.url);
+        if (!audios.length) throw new Error('No audio');
+        return audios[0].url;
+      }
+      const videos = (data.videoStreams || []).filter((v) => !v.videoOnly && v.url);
+      if (!videos.length) throw new Error('No video');
+      const target =
+        options.quality === '360'
+          ? videos.find((v) => v.quality === '360p') || videos[videos.length - 1]
+          : videos.find((v) => v.quality === '720p') || videos[0];
+      if (!target?.url) throw new Error('No target');
+      return target.url;
     }
-  }
-  return null;
+  });
+
+  return Promise.any(requests);
 }
 
 async function fetchFromCobalt(youtubeUrl, options = {}) {
   const videoId = extractVideoId(youtubeUrl);
+  if (!videoId) throw new Error('Invalid YouTube URL.');
 
-  // 1st Try: Community Cobalt
-  const cobaltUrl = await tryCobalt(youtubeUrl, options);
-  if (cobaltUrl) return cobaltUrl;
-
-  // 2nd Try: Invidious Direct Streams
-  if (videoId) {
-    const invidiousUrl = await tryInvidious(videoId, options);
-    if (invidiousUrl) return invidiousUrl;
-
-    // 3rd Try: Piped Direct Streams
-    const pipedUrl = await tryPiped(videoId, options);
-    if (pipedUrl) return pipedUrl;
+  try {
+    // Run InnerTube and Fallback APIs in parallel - whichever succeeds first wins!
+    return await Promise.any([
+      tryInnerTube(videoId, options),
+      tryFallbackApis(videoId, options)
+    ]);
+  } catch (err) {
+    throw new Error('Could not extract stream link for this video. Please try another public video.');
   }
-
-  throw new Error('All download servers are currently busy. Please try again in a moment.');
 }
 
 async function getVideoInfo(url) {
