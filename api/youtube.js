@@ -12,22 +12,25 @@ async function fetchFromCobalt(youtubeUrl, options = {}) {
 
   const rapidApiKey = process.env.RAPIDAPI_KEY;
   if (!rapidApiKey) {
-    throw new Error('RAPIDAPI_KEY is not configured in Vercel Environment Variables.');
+    throw new Error('RAPIDAPI_KEY is missing in Vercel Environment Variables.');
   }
 
   try {
     const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
-      params: { id: videoId },
+      params: {
+        id: videoId,
+        cgeo: 'LK' // Matches Sri Lanka end-user region for direct playback
+      },
       headers: {
         'x-rapidapi-key': rapidApiKey,
         'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com'
       },
-      timeout: 8000
+      timeout: 8500
     });
 
     const data = res.data;
     if (!data || data.status === 'fail') {
-      throw new Error(data?.msg || 'Failed to fetch stream from API');
+      throw new Error(data?.msg || 'Failed to fetch stream from RapidAPI');
     }
 
     if (options.mode === 'audio') {
