@@ -6,50 +6,105 @@ function extractVideoId(url) {
   return match ? match[1] : null;
 }
 
+// Primary: Proxied CDN Direct Links (No IP-lock / No 403 Error on User Browser)
+async function fetchFromSocialAllInOne(cleanUrl, options, rapidApiKey) {
+  const res = await axios.post(
+    'https://social-download-all-in-one.p.rapidapi.com/v1/social/autolink',
+    { url: cleanUrl },
+    {
+      headers: {
+        'content-type': 'application/json',
+        'x-rapidapi-key': rapidApiKey,
+        'x-rapidapi-host': 'social-download-all-in-one.p.rapidapi.com'
+      },
+      timeout: 8000
+    }
+  );
+
+  const medias = res.data?.medias;
+  if (!Array.isArray(medias) || medias.length === 0) {
+    throw new Error(res.data?.message || 'No proxied media found');
+  }
+
+  if (options.mode === 'audio') {
+    const audio = medias.find(
+      (m) => m.type === 'audio' || m.extension === 'mp3' || m.extension === 'm4a'
+    );
+    if (audio?.url) return audio.url;
+  } else {
+    const targetQ = options.quality === '360' ? '360' : '720';
+    // Prefer combined video+audio mp4 without mute/no-audio tags
+    const video =
+      medias.find(
+        (m) =>
+          m.type === 'video' &&
+          m.extension === 'mp4' &&
+          String(m.quality).includes(targetQ) &&
+          !String(m.quality).toLowerCase().includes('no audio')
+      ) ||
+      medias.find((m) => m.type === 'video' && m.extension === 'mp4' && m.url) ||
+      medias.find((m) => m.type === 'video' && m.url);
+
+    if (video?.url) return video.url;
+  }
+
+  throw new Error('Matching format not available');
+}
+
+// Fallback: YTStream Extractor
+async function fetchFromYtStream(videoId, options, rapidApiKey) {
+  const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
+    params: { id: videoId },
+    headers: {
+      'x-rapidapi-key': rapidApiKey,
+      'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com'
+    },
+    timeout: 8000
+  });
+
+  const data = res.data;
+  if (!data || data.status === 'fail') {
+    throw new Error(data?.msg || data?.reason || 'Video restricted or unavailable');
+  }
+
+  if (options.mode === 'audio') {
+    const adaptive = data.adaptiveFormats || [];
+    const audio = adaptive.find((f) => f.mimeType && f.mimeType.includes('audio/') && f.url);
+    if (audio?.url) return audio.url;
+  } else {
+    const formats = data.formats || [];
+    const targetQ = options.quality === '360' ? '360p' : '720p';
+    const video =
+      formats.find((f) => f.qualityLabel === targetQ && f.url) ||
+      formats.find((f) => f.url);
+    if (video?.url) return video.url;
+  }
+
+  throw new Error('Requested quality is not available');
+}
+
 async function fetchFromCobalt(youtubeUrl, options = {}) {
   const videoId = extractVideoId(youtubeUrl);
   if (!videoId) throw new Error('Invalid YouTube URL.');
 
+  const cleanUrl = `https://www.youtube.com/watch?v=${videoId}`;
   const rapidApiKey = process.env.RAPIDAPI_KEY;
+
   if (!rapidApiKey) {
     throw new Error('RAPIDAPI_KEY is missing in Vercel Environment Variables.');
   }
 
+  // 1. Try Proxied CDN API first (Bypasses 403 IP-lock)
   try {
-    const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
-      params: {
-        id: videoId,
-        cgeo: 'LK' // Matches Sri Lanka end-user region for direct playback
-      },
-      headers: {
-        'x-rapidapi-key': rapidApiKey,
-        'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com'
-      },
-      timeout: 8500
-    });
-
-    const data = res.data;
-    if (!data || data.status === 'fail') {
-      throw new Error(data?.msg || 'Failed to fetch stream from RapidAPI');
+    return await fetchFromSocialAllInOne(cleanUrl, options, rapidApiKey);
+  } catch (primaryErr) {
+    // 2. Fallback to YTStream if primary is not subscribed or fails
+    try {
+      return await fetchFromYtStream(videoId, options, rapidApiKey);
+    } catch (fallbackErr) {
+      const reason = fallbackErr.response?.data?.message || fallbackErr.message;
+      throw new Error(`Unable to extract video (may be region-locked or private): ${reason}`);
     }
-
-    if (options.mode === 'audio') {
-      const adaptive = data.adaptiveFormats || [];
-      const audio = adaptive.find((f) => f.mimeType && f.mimeType.includes('audio/') && f.url);
-      if (audio?.url) return audio.url;
-    } else {
-      const formats = data.formats || [];
-      const targetQ = options.quality === '360' ? '360p' : '720p';
-      const video =
-        formats.find((f) => f.qualityLabel === targetQ && f.url) ||
-        formats.find((f) => f.url);
-      if (video?.url) return video.url;
-    }
-
-    throw new Error('Requested quality is not available for this video.');
-  } catch (err) {
-    const detail = err.response?.data?.message || err.message;
-    throw new Error(`API Error: ${detail}`);
   }
 }
 
