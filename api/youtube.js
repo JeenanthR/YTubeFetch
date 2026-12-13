@@ -8,33 +8,68 @@ function extractVideoId(url) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 1. MP3 Audio via YouTube MP3 (gitnol) - Fast non-IP-locked CDN
-async function fetchMp3Cdn(videoId, rapidApiKey) {
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
-      params: { id: videoId },
-      headers: {
-        'x-rapidapi-key': rapidApiKey,
-        'x-rapidapi-host': 'youtube-mp36.p.rapidapi.com'
-      },
-      timeout: 8000
-    });
+// Fallback Audio via YTStream (Works for 1–4 hour long courses when MP3 API says "in process")
+async function fetchAudioYtStreamFallback(videoId, rapidApiKey) {
+  const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
+    params: { id: videoId },
+    headers: {
+      'x-rapidapi-key': rapidApiKey,
+      'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com'
+    },
+    timeout: 9000
+  });
 
-    if (res.data?.status === 'ok' && res.data?.link) {
-      return res.data.link;
-    }
+  const adaptive = res.data?.adaptiveFormats || [];
+  const audioStreams = adaptive.filter(
+    (f) => f.mimeType && f.mimeType.includes('audio/mp4') && f.url
+  );
 
-    if (res.data?.status === 'processing' && attempt < 3) {
-      await sleep(2500);
-      continue;
-    }
-
-    throw new Error(res.data?.msg || 'MP3 conversion failed.');
+  if (audioStreams.length > 0) {
+    // Pick highest bitrate M4A/MP4 audio stream
+    audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+    return audioStreams[0].url;
   }
-  throw new Error('MP3 is still converting. Tap MP3 Audio again in 3 seconds.');
+
+  // Backup: any audio stream
+  const anyAudio = adaptive.find((f) => f.mimeType && f.mimeType.startsWith('audio/') && f.url);
+  if (anyAudio) return anyAudio.url;
+
+  throw new Error('Audio is still processing. Please tap MP3 Audio again in 5 seconds.');
 }
 
-// 2. Fallback MP4 Engine via YTStream (Supports 1–4 hour long videos with no duration cap!)
+// 1. MP3 Audio via YouTube MP3 (gitnol) + Automatic YTStream Audio Fallback
+async function fetchMp3Cdn(videoId, rapidApiKey) {
+  try {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
+        params: { id: videoId },
+        headers: {
+          'x-rapidapi-key': rapidApiKey,
+          'x-rapidapi-host': 'youtube-mp36.p.rapidapi.com'
+        },
+        timeout: 7000
+      });
+
+      if (res.data?.status === 'ok' && res.data?.link) {
+        return res.data.link;
+      }
+
+      if ((res.data?.status === 'processing' || res.data?.msg?.toLowerCase().includes('process')) && attempt < 2) {
+        await sleep(2500);
+        continue;
+      }
+
+      break;
+    }
+  } catch (e) {
+    // Ignore and fall back to YTStream audio
+  }
+
+  // Fallback for long-duration videos or slow MP3 conversion
+  return await fetchAudioYtStreamFallback(videoId, rapidApiKey);
+}
+
+// 2. Fallback MP4 Engine via YTStream (Supports 1–4 hour long videos with no duration cap)
 async function fetchMp4YtStreamFallback(videoId, quality, rapidApiKey) {
   const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
     params: { id: videoId },
@@ -50,7 +85,6 @@ async function fetchMp4YtStreamFallback(videoId, quality, rapidApiKey) {
     throw new Error('No downloadable MP4 streams found for this video.');
   }
 
-  // Filter progressive MP4 streams (audio + video combined)
   const mp4Formats = formats.filter((f) => f.mimeType && f.mimeType.includes('video/mp4') && f.url);
 
   if (quality === '720') {
@@ -58,13 +92,12 @@ async function fetchMp4YtStreamFallback(videoId, quality, rapidApiKey) {
     if (hd) return hd.url;
   }
 
-  // Fallback to 360p (itag 18 is universally available even on 4-hour courses)
   const sd = mp4Formats.find((f) => f.itag === 18 || f.qualityLabel === '360p');
   if (sd) return sd.url;
 
   if (mp4Formats[0]?.url) return mp4Formats[0].url;
 
-  throw new Error('Unable to extract MP4 link for this long video.');
+  throw new Error('Unable to extract MP4 link for this video.');
 }
 
 // 3. Primary MP4 Engine via YouTube Info & Download API (Non-IP-Locked CDN) + Auto Fallback
@@ -86,7 +119,6 @@ async function fetchMp4Cdn(youtubeUrl, videoId, quality, rapidApiKey) {
 
     const data = startRes.data || {};
 
-    // If video exceeds free duration limit (e.g., 1–4 hour course), switch to YTStream fallback
     if (data.success === false && data.message?.toLowerCase().includes('duration')) {
       return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
     }
@@ -116,13 +148,9 @@ async function fetchMp4Cdn(youtubeUrl, videoId, quality, rapidApiKey) {
       }
     }
 
-    throw new Error('Video is still rendering on CDN. Please tap the button again in 5 seconds!');
+    return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
   } catch (err) {
-    // If primary API fails due to duration or network error, try YTStream fallback once
-    if (!err.message.includes('still rendering')) {
-      return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
-    }
-    throw err;
+    return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
   }
 }
 
