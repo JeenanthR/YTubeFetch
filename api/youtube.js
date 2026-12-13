@@ -8,7 +8,7 @@ function extractVideoId(url) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 1. MP3 Audio via YouTube MP3 (gitnol) - Already working & auto-downloading!
+// 1. MP3 Audio via YouTube MP3 (gitnol) - Fast non-IP-locked CDN
 async function fetchMp3Cdn(videoId, rapidApiKey) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
@@ -34,50 +34,96 @@ async function fetchMp3Cdn(videoId, rapidApiKey) {
   throw new Error('MP3 is still converting. Tap MP3 Audio again in 3 seconds.');
 }
 
-// 2. MP4 Video (720p / 360p) via YouTube Info & Download API (Non-IP-Locked CDN!)
-async function fetchMp4Cdn(youtubeUrl, quality, rapidApiKey) {
-  const format = quality === '360' ? '360' : '720';
-
-  const startRes = await axios.get('https://youtube-info-download-api.p.rapidapi.com/ajax/download.php', {
-    params: {
-      url: youtubeUrl,
-      format
-    },
+// 2. Fallback MP4 Engine via YTStream (Supports 1–4 hour long videos with no duration cap!)
+async function fetchMp4YtStreamFallback(videoId, quality, rapidApiKey) {
+  const res = await axios.get('https://ytstream-download-youtube-videos.p.rapidapi.com/dl', {
+    params: { id: videoId },
     headers: {
       'x-rapidapi-key': rapidApiKey,
-      'x-rapidapi-host': 'youtube-info-download-api.p.rapidapi.com'
+      'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com'
     },
-    timeout: 8000
+    timeout: 9000
   });
 
-  const data = startRes.data || {};
-  if (data.url && !data.url.includes('googlevideo.com')) {
-    return data.url;
+  const formats = res.data?.formats || [];
+  if (!formats.length) {
+    throw new Error('No downloadable MP4 streams found for this video.');
   }
 
-  const progressUrl =
-    data.progress_url ||
-    (data.id ? `https://p.savenow.to/api/progress?id=${data.id}&src=rapidapi` : null);
+  // Filter progressive MP4 streams (audio + video combined)
+  const mp4Formats = formats.filter((f) => f.mimeType && f.mimeType.includes('video/mp4') && f.url);
 
-  if (!progressUrl) {
-    throw new Error('Could not initialize video conversion.');
+  if (quality === '720') {
+    const hd = mp4Formats.find((f) => f.itag === 22 || f.qualityLabel === '720p');
+    if (hd) return hd.url;
   }
 
-  // Poll progress_url until download_url is ready (max ~7.5 seconds for Vercel limit)
-  for (let attempt = 1; attempt <= 4; attempt++) {
-    await sleep(1800);
-    const progRes = await axios.get(progressUrl, { timeout: 6000 });
-    const pData = progRes.data || {};
+  // Fallback to 360p (itag 18 is universally available even on 4-hour courses)
+  const sd = mp4Formats.find((f) => f.itag === 18 || f.qualityLabel === '360p');
+  if (sd) return sd.url;
 
-    if (pData.download_url) {
-      return pData.download_url;
+  if (mp4Formats[0]?.url) return mp4Formats[0].url;
+
+  throw new Error('Unable to extract MP4 link for this long video.');
+}
+
+// 3. Primary MP4 Engine via YouTube Info & Download API (Non-IP-Locked CDN) + Auto Fallback
+async function fetchMp4Cdn(youtubeUrl, videoId, quality, rapidApiKey) {
+  const format = quality === '360' ? '360' : '720';
+
+  try {
+    const startRes = await axios.get('https://youtube-info-download-api.p.rapidapi.com/ajax/download.php', {
+      params: {
+        url: youtubeUrl,
+        format
+      },
+      headers: {
+        'x-rapidapi-key': rapidApiKey,
+        'x-rapidapi-host': 'youtube-info-download-api.p.rapidapi.com'
+      },
+      timeout: 8000
+    });
+
+    const data = startRes.data || {};
+
+    // If video exceeds free duration limit (e.g., 1–4 hour course), switch to YTStream fallback
+    if (data.success === false && data.message?.toLowerCase().includes('duration')) {
+      return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
     }
-    if (pData.success === 0 && pData.text && pData.text.toLowerCase().includes('error')) {
-      throw new Error(pData.text);
-    }
-  }
 
-  throw new Error('Video is still rendering on CDN. Please tap the button again in 5 seconds!');
+    if (data.url && !data.url.includes('googlevideo.com')) {
+      return data.url;
+    }
+
+    const progressUrl =
+      data.progress_url ||
+      (data.id ? `https://p.savenow.to/api/progress?id=${data.id}&src=rapidapi` : null);
+
+    if (!progressUrl) {
+      return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
+    }
+
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await sleep(1800);
+      const progRes = await axios.get(progressUrl, { timeout: 6000 });
+      const pData = progRes.data || {};
+
+      if (pData.download_url) {
+        return pData.download_url;
+      }
+      if (pData.success === 0 && pData.text && pData.text.toLowerCase().includes('error')) {
+        return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
+      }
+    }
+
+    throw new Error('Video is still rendering on CDN. Please tap the button again in 5 seconds!');
+  } catch (err) {
+    // If primary API fails due to duration or network error, try YTStream fallback once
+    if (!err.message.includes('still rendering')) {
+      return await fetchMp4YtStreamFallback(videoId, format, rapidApiKey);
+    }
+    throw err;
+  }
 }
 
 async function fetchFromCobalt(youtubeUrl, options = {}) {
@@ -93,7 +139,7 @@ async function fetchFromCobalt(youtubeUrl, options = {}) {
     if (options.mode === 'audio') {
       return await fetchMp3Cdn(videoId, rapidApiKey);
     } else {
-      return await fetchMp4Cdn(youtubeUrl, options.quality, rapidApiKey);
+      return await fetchMp4Cdn(youtubeUrl, videoId, options.quality, rapidApiKey);
     }
   } catch (err) {
     const detail = err.response?.data?.message || err.message;
