@@ -8,7 +8,7 @@ function extractVideoId(url) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 1. MP3 Audio via YouTube MP3 (gitnol) with Auto-Polling for CDN Link (Zero 403!)
+// 1. MP3 Audio via YouTube MP3 (gitnol) - Already working & auto-downloading!
 async function fetchMp3Cdn(videoId, rapidApiKey) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
@@ -21,7 +21,7 @@ async function fetchMp3Cdn(videoId, rapidApiKey) {
     });
 
     if (res.data?.status === 'ok' && res.data?.link) {
-      return res.data.link; // Non-Google CDN URL (100% works in browser!)
+      return res.data.link;
     }
 
     if (res.data?.status === 'processing' && attempt < 3) {
@@ -31,33 +31,53 @@ async function fetchMp3Cdn(videoId, rapidApiKey) {
 
     throw new Error(res.data?.msg || 'MP3 conversion failed.');
   }
-  throw new Error('MP3 is still converting. Please tap MP3 Audio again in 3 seconds.');
+  throw new Error('MP3 is still converting. Tap MP3 Audio again in 3 seconds.');
 }
 
-// 2. Video via YouTube Media Downloader (filters out IP-locked googlevideo URLs if proxy available)
-async function fetchVideoStream(videoId, quality, rapidApiKey) {
-  const res = await axios.get('https://youtube-media-downloader.p.rapidapi.com/v2/video/details', {
-    params: { videoId },
+// 2. MP4 Video (720p / 360p) via YouTube Info & Download API (Non-IP-Locked CDN!)
+async function fetchMp4Cdn(youtubeUrl, quality, rapidApiKey) {
+  const format = quality === '360' ? '360' : '720';
+
+  const startRes = await axios.get('https://youtube-info-download-api.p.rapidapi.com/ajax/download.php', {
+    params: {
+      url: youtubeUrl,
+      format
+    },
     headers: {
       'x-rapidapi-key': rapidApiKey,
-      'x-rapidapi-host': 'youtube-media-downloader.p.rapidapi.com'
+      'x-rapidapi-host': 'youtube-info-download-api.p.rapidapi.com'
     },
     timeout: 8000
   });
 
-  const items = res.data?.videos?.items || [];
-  const targetQ = quality === '360' ? '360p' : '720p';
+  const data = startRes.data || {};
+  if (data.url && !data.url.includes('googlevideo.com')) {
+    return data.url;
+  }
 
-  // First check if any non-googlevideo CDN URL exists
-  const cdnVideo =
-    items.find((v) => v.url && !v.url.includes('googlevideo.com') && v.quality === targetQ) ||
-    items.find((v) => v.url && !v.url.includes('googlevideo.com'));
+  const progressUrl =
+    data.progress_url ||
+    (data.id ? `https://p.savenow.to/api/progress?id=${data.id}&src=rapidapi` : null);
 
-  if (cdnVideo?.url) return cdnVideo.url;
+  if (!progressUrl) {
+    throw new Error('Could not initialize video conversion.');
+  }
 
-  throw new Error(
-    'Direct MP4 CDN is temporarily unavailable for this video (YouTube IP-lock). Try 🎵 MP3 Audio — it uses a dedicated CDN!'
-  );
+  // Poll progress_url until download_url is ready (max ~7.5 seconds for Vercel limit)
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    await sleep(1800);
+    const progRes = await axios.get(progressUrl, { timeout: 6000 });
+    const pData = progRes.data || {};
+
+    if (pData.download_url) {
+      return pData.download_url;
+    }
+    if (pData.success === 0 && pData.text && pData.text.toLowerCase().includes('error')) {
+      throw new Error(pData.text);
+    }
+  }
+
+  throw new Error('Video is still rendering on CDN. Please tap the button again in 5 seconds!');
 }
 
 async function fetchFromCobalt(youtubeUrl, options = {}) {
@@ -73,7 +93,7 @@ async function fetchFromCobalt(youtubeUrl, options = {}) {
     if (options.mode === 'audio') {
       return await fetchMp3Cdn(videoId, rapidApiKey);
     } else {
-      return await fetchVideoStream(videoId, options.quality, rapidApiKey);
+      return await fetchMp4Cdn(youtubeUrl, options.quality, rapidApiKey);
     }
   } catch (err) {
     const detail = err.response?.data?.message || err.message;
