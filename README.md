@@ -4,15 +4,15 @@
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Vercel](https://img.shields.io/badge/Deployed%20on-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://ytubefetch-two.vercel.app)
 
-**YTubeFetch** (`@YTubeFetch_bot`) is a fast, ad-free Telegram bot built with **Node.js** and deployed on **Vercel Serverless Functions**. Send any public YouTube Video, Shorts, or long-form lecture URL to receive instant, direct download links for **720p MP4**, **360p MP4**, and **MP3 Audio**—with zero pop-up ads, zero redirects, and automatic multi-API fallback support.
+**YTubeFetch** (`@YTubeFetch_bot`) is a fast, ad-free Telegram bot built with **Node.js** and deployed on **Vercel Serverless Functions**. Send any public YouTube Video, Shorts, or long-form lecture URL to receive instant, direct download links for **720p MP4**, **360p MP4**, and **MP3 Audio**—with zero pop-up ads, zero redirects, and automatic multi-API failover for both audio and video.
 
 ---
 
 ## ✨ Key Features
 
 - **🚫 100% Ad-Free Experience:** Clean inline Telegram buttons directly deliver media files without third-party ad-heavy websites.
-- **🎥 Multi-Format Support:** Download videos in **720p MP4** or **360p MP4**, or extract high-quality **MP3 Audio**.
-- **🔄 Dual-Engine Fallback Architecture:** Automatically routes standard videos through an async CDN transcoding pipeline (`403` IP-lock bypass) and seamlessly fails over to a secondary stream extraction API for **long-duration videos (1–4+ hour courses)**.
+- **🎥 Multi-Format Support:** Download videos in **720p MP4** or **360p MP4**, or extract high-quality **MP3 / M4A Audio**.
+- **🔄 Full Dual-Engine Failover (Audio & Video):** Routes standard videos through an async CDN transcoding pipeline (`403` IP-lock bypass) and seamlessly fails over to a secondary stream extraction engine (`YTStream`) for **long-duration videos (1–4+ hour courses)** or slow audio conversions.
 - **⚡ Serverless & Scalable:** Powered by Vercel webhook endpoints (`/api/bot`) for instant response times and zero server maintenance.
 - **📱 Supports Videos, Shorts & Long Courses:** Works seamlessly with `youtube.com/watch`, `youtu.be`, and `youtube.com/shorts` URLs.
 
@@ -28,16 +28,16 @@ User (Telegram) ──► Telegram Webhook ──► Vercel Serverless (/api/bot
             YouTube oEmbed Metadata                    Dual-Engine Media Pipeline (/api/youtube.js)
          (Title & HD Thumbnail Preview)           ┌───────────────────┴───────────────────┐
                                                   ▼                                       ▼
-                                         MP3 Audio CDN API                       MP4 Video Engine
-                                    (Auto-Polling Direct MP3)        ┌────────────────────┴────────────────────┐
-                                                                     ▼                                         ▼
-                                                        Primary Async CDN API                    Fallback Stream API (YTStream)
-                                                     (Standard Videos, Zero 403)                  (Long-Duration Videos 1–4h+)
+                                         Audio Engine (MP3)                      Video Engine (MP4)
+                                ┌─────────────────┴─────────────────┐   ┌─────────────────┴─────────────────┐
+                                ▼                                   ▼   ▼                                   ▼
+                        Primary MP3 CDN                     YTStream Audio      Primary Async CDN           YTStream Video
+                     (Fast Direct MP3)                  (Long-Video Failover)   (Zero 403 IP-Lock)      (1–4h+ Course Failover)
 ```
 
 1. **Metadata Extraction:** Extracts the 11-character video ID and fetches the video title and thumbnail via YouTube's `oEmbed` endpoint.
 2. **Interactive Format Selection:** Displays an inline keyboard (`720p MP4`, `360p MP4`, `MP3 Audio`) using callback payloads.
-3. **Resilient Media Delivery:** Fetches direct MP3 links via dedicated audio transcoding, polls non-IP-locked CDN jobs for standard MP4 videos, and automatically falls back to `YTStream` when videos exceed standard free-tier duration caps.
+3. **Resilient Media Delivery:** Polls non-IP-locked CDN endpoints for fast downloads and automatically switches to `YTStream` (`formats` & `adaptiveFormats`) whenever a video exceeds standard free-tier duration caps or takes too long to transcode.
 
 ---
 
