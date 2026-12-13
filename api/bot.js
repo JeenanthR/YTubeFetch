@@ -3,7 +3,6 @@ const { getVideoInfo, fetchFromCobalt } = require('./youtube');
 require('dotenv').config();
 
 const REPO_URL = 'https://github.com/JeenanthR/YTubeFetch';
-const BASE_URL = 'https://ytubefetch-two.vercel.app';
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -77,10 +76,7 @@ module.exports = async function handler(req, res) {
         await bot.sendChatAction(chatId, 'typing');
 
         try {
-          const rawUrl = await fetchFromCobalt(ytUrl, { quality, mode });
-          const ext = mode === 'audio' ? 'mp3' : 'mp4';
-          const filename = `YTubeFetch_${videoId}.${ext}`;
-          const proxyUrl = `${BASE_URL}/api/download?url=${encodeURIComponent(rawUrl)}&filename=${encodeURIComponent(filename)}`;
+          const downloadUrl = await fetchFromCobalt(ytUrl, { quality, mode });
           const label = mode === 'audio' ? '🎵 Download MP3 Audio' : `🎥 Download ${quality}p MP4`;
 
           await bot.sendMessage(
@@ -90,7 +86,7 @@ module.exports = async function handler(req, res) {
               parse_mode: 'Markdown',
               reply_markup: {
                 inline_keyboard: [
-                  [{ text: label, url: proxyUrl }]
+                  [{ text: label, url: downloadUrl }]
                 ]
               }
             }
