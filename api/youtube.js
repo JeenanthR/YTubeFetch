@@ -6,54 +6,58 @@ function extractVideoId(url) {
   return match ? match[1] : null;
 }
 
-// 1. MP3 Audio via YouTube MP3 (gitnol / youtube-mp36 - Direct CDN Link, Zero 403!)
-async function fetchMp3Cdn(videoId, rapidApiKey) {
-  const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
-    params: { id: videoId },
-    headers: {
-      'x-rapidapi-key': rapidApiKey,
-      'x-rapidapi-host': 'youtube-mp36.p.rapidapi.com'
-    },
-    timeout: 9000
-  });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  if (res.data?.status === 'ok' && res.data?.link) {
-    return res.data.link;
+// 1. MP3 Audio via YouTube MP3 (gitnol) with Auto-Polling for CDN Link (Zero 403!)
+async function fetchMp3Cdn(videoId, rapidApiKey) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const res = await axios.get('https://youtube-mp36.p.rapidapi.com/dl', {
+      params: { id: videoId },
+      headers: {
+        'x-rapidapi-key': rapidApiKey,
+        'x-rapidapi-host': 'youtube-mp36.p.rapidapi.com'
+      },
+      timeout: 8000
+    });
+
+    if (res.data?.status === 'ok' && res.data?.link) {
+      return res.data.link; // Non-Google CDN URL (100% works in browser!)
+    }
+
+    if (res.data?.status === 'processing' && attempt < 3) {
+      await sleep(2500);
+      continue;
+    }
+
+    throw new Error(res.data?.msg || 'MP3 conversion failed.');
   }
-  throw new Error(res.data?.msg || 'MP3 conversion in progress, click MP3 Audio again in 3 seconds.');
+  throw new Error('MP3 is still converting. Please tap MP3 Audio again in 3 seconds.');
 }
 
-// 2. Video (and fallback Audio) via YouTube Media Downloader (DataFanatic)
-async function fetchMediaDownloader(videoId, options, rapidApiKey) {
+// 2. Video via YouTube Media Downloader (filters out IP-locked googlevideo URLs if proxy available)
+async function fetchVideoStream(videoId, quality, rapidApiKey) {
   const res = await axios.get('https://youtube-media-downloader.p.rapidapi.com/v2/video/details', {
     params: { videoId },
     headers: {
       'x-rapidapi-key': rapidApiKey,
       'x-rapidapi-host': 'youtube-media-downloader.p.rapidapi.com'
     },
-    timeout: 9000
+    timeout: 8000
   });
 
-  if (options.mode === 'audio') {
-    const audios = res.data?.audios?.items || [];
-    const audio = audios.find((a) => a.url);
-    if (audio?.url) return audio.url;
-    throw new Error('No audio stream found.');
-  }
-
   const items = res.data?.videos?.items || [];
-  if (items.length === 0) {
-    throw new Error('No video streams returned.');
-  }
+  const targetQ = quality === '360' ? '360p' : '720p';
 
-  const targetQ = options.quality === '360' ? '360p' : '720p';
-  const match =
-    items.find((v) => v.quality === targetQ && v.hasAudio && v.url) ||
-    items.find((v) => v.hasAudio && v.url) ||
-    items[0];
+  // First check if any non-googlevideo CDN URL exists
+  const cdnVideo =
+    items.find((v) => v.url && !v.url.includes('googlevideo.com') && v.quality === targetQ) ||
+    items.find((v) => v.url && !v.url.includes('googlevideo.com'));
 
-  if (match?.url) return match.url;
-  throw new Error('Matching video format not found.');
+  if (cdnVideo?.url) return cdnVideo.url;
+
+  throw new Error(
+    'Direct MP4 CDN is temporarily unavailable for this video (YouTube IP-lock). Try 🎵 MP3 Audio — it uses a dedicated CDN!'
+  );
 }
 
 async function fetchFromCobalt(youtubeUrl, options = {}) {
@@ -67,18 +71,13 @@ async function fetchFromCobalt(youtubeUrl, options = {}) {
 
   try {
     if (options.mode === 'audio') {
-      try {
-        return await fetchMp3Cdn(videoId, rapidApiKey);
-      } catch (mp3Err) {
-        // Fallback to DataFanatic audio if youtube-mp36 is still converting
-        return await fetchMediaDownloader(videoId, options, rapidApiKey);
-      }
+      return await fetchMp3Cdn(videoId, rapidApiKey);
     } else {
-      return await fetchMediaDownloader(videoId, options, rapidApiKey);
+      return await fetchVideoStream(videoId, options.quality, rapidApiKey);
     }
   } catch (err) {
     const detail = err.response?.data?.message || err.message;
-    throw new Error(`API Error: ${detail}`);
+    throw new Error(detail);
   }
 }
 
