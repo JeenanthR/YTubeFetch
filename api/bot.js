@@ -1,26 +1,29 @@
-const axios = require('axios');
 const TelegramBot = require('node-telegram-bot-api');
 const { getVideoInfo, fetchFromCobalt } = require('./youtube');
 require('dotenv').config();
 
-const token = process.env.BOT_TOKEN;
-const bot = new TelegramBot(token);
-
 const REPO_URL = 'https://github.com/JeenanthR/YTubeFetch';
+const BASE_URL = 'https://ytubefetch-two.vercel.app';
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(200).send('YTubeFetch Bot is Active!');
   }
 
-  const update = req.body;
+  const token = process.env.BOT_TOKEN;
+  if (!token) {
+    return res.status(200).json({ ok: false, error: 'BOT_TOKEN missing' });
+  }
+
+  const bot = new TelegramBot(token);
+  const update = req.body || {};
 
   try {
     if (update.message && update.message.text) {
       const chatId = update.message.chat.id;
       const text = update.message.text.trim();
-      const user = update.message.from;
-      const username = user.username ? `@${user.username}` : user.first_name;
+      const user = update.message.from || {};
+      const username = user.username ? `@${user.username}` : (user.first_name || 'User');
 
       if (text.startsWith('/start')) {
         await bot.sendMessage(
@@ -64,7 +67,7 @@ module.exports = async function handler(req, res) {
     if (update.callback_query) {
       const query = update.callback_query;
       const chatId = query.message.chat.id;
-      const data = query.data;
+      const data = query.data || '';
 
       if (data.startsWith('dl|')) {
         const [, quality, mode, videoId] = data.split('|');
@@ -74,17 +77,20 @@ module.exports = async function handler(req, res) {
         await bot.sendChatAction(chatId, 'typing');
 
         try {
-          const directUrl = await fetchFromCobalt(ytUrl, { quality, mode });
+          const rawUrl = await fetchFromCobalt(ytUrl, { quality, mode });
+          const ext = mode === 'audio' ? 'mp3' : 'mp4';
+          const filename = `YTubeFetch_${videoId}.${ext}`;
+          const proxyUrl = `${BASE_URL}/api/download?url=${encodeURIComponent(rawUrl)}&filename=${encodeURIComponent(filename)}`;
           const label = mode === 'audio' ? '🎵 Download MP3 Audio' : `🎥 Download ${quality}p MP4`;
 
           await bot.sendMessage(
             chatId,
-            `✅ *Your ad-free download link is ready!*\n\nClick the button below to start downloading directly:`,
+            `✅ *Your ad-free download link is ready!*\n\nClick the button below to download directly:`,
             {
               parse_mode: 'Markdown',
               reply_markup: {
                 inline_keyboard: [
-                  [{ text: label, url: directUrl }]
+                  [{ text: label, url: proxyUrl }]
                 ]
               }
             }
@@ -100,9 +106,9 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    res.status(200).end();
+    return res.status(200).end();
   } catch (err) {
-    console.error('Webhook Error:', err.message);
-    res.status(500).end();
+    console.error('Webhook Error:', err);
+    return res.status(200).end();
   }
 };
