@@ -42,22 +42,32 @@ module.exports = async function handler(req, res) {
 
       try {
         const info = await getVideoInfo(text);
-
-        await bot.sendPhoto(chatId, info.thumbnail, {
-          caption: `🎬 *${info.title.replace(/[*_`\[\]]/g, '')}*\n\nSelect your preferred format below:`,
-          parse_mode: 'Markdown',
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: '🎥 720p MP4', callback_data: `dl|720|auto|${info.videoId}` },
-                { text: '📱 360p MP4', callback_data: `dl|360|auto|${info.videoId}` }
-              ],
-              [
-                { text: '🎵 MP3 Audio', callback_data: `dl|128|audio|${info.videoId}` }
-              ]
+        const captionText = `🎬 *${info.title.replace(/[*_`\[\]]/g, '')}*\n\nSelect your preferred format below:`;
+        const replyMarkup = {
+          inline_keyboard: [
+            [
+              { text: '🎥 720p MP4', callback_data: `dl|720|auto|${info.videoId}` },
+              { text: '📱 360p MP4', callback_data: `dl|360|auto|${info.videoId}` }
+            ],
+            [
+              { text: '🎵 MP3 Audio', callback_data: `dl|128|audio|${info.videoId}` }
             ]
-          }
-        });
+          ]
+        };
+
+        try {
+          await bot.sendPhoto(chatId, info.thumbnail, {
+            caption: captionText,
+            parse_mode: 'Markdown',
+            reply_markup: replyMarkup
+          });
+        } catch (photoErr) {
+          // Fallback to text message with buttons if Telegram fails to fetch thumbnail URL
+          await bot.sendMessage(chatId, captionText, {
+            parse_mode: 'Markdown',
+            reply_markup: replyMarkup
+          });
+        }
       } catch (err) {
         await bot.sendMessage(chatId, `❌ Error: ${err.message}`);
       }
